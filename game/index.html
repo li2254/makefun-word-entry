@@ -1,0 +1,795 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EMBERLEX — Forge Words. Fell Beasts.</title>
+<!--
+  EMBERLEX · an original offline word-forge battler (single file, no external assets)
+  ─────────────────────────────────────────────────────────────────────────────
+  How it plays : build words from 8 letter tiles to damage the beast before its
+                 attack timer empties. Longer words hit harder, build combo,
+                 earn shield; ember tiles double a letter, frost tiles delay
+                 the beast. Clear 5 foes (incl. a dragon boss), then endless.
+  Controls     : click tiles or type letters · Enter = forge · Backspace = undo
+                 Space = shuffle · Tab = hint · Esc = clear / pause
+  Structure    : 1) styles  2) markup  3) dictionary & data  4) game state
+                 5) rack / word logic  6) combat loop  7) rendering & FX
+                 8) input, sound, demo states (?demo=menu|battle|hit|victory)
+-->
+<style>
+  :root{
+    --bg:#161021; --panel:rgba(38,28,58,.82); --panel2:rgba(28,20,46,.9);
+    --line:rgba(245,200,107,.22); --cream:#f7ecd2; --muted:#b9a8d9;
+    --gold:#f5c86b; --ember:#ff7a45; --ember2:#ffb347; --teal:#5eead4;
+    --red:#fb7185; --green:#86efac;
+    --shadow:0 18px 50px rgba(0,0,0,.45);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%}
+  body{
+    font-family:"Segoe UI",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif;
+    color:var(--cream); overflow-x:hidden;
+    background:
+      radial-gradient(900px 500px at 15% -10%, rgba(255,122,69,.20), transparent 60%),
+      radial-gradient(800px 500px at 90% 0%, rgba(94,234,212,.13), transparent 60%),
+      radial-gradient(700px 700px at 50% 115%, rgba(124,58,237,.22), transparent 60%),
+      linear-gradient(180deg,#1b1230 0%,var(--bg) 55%,#100a1c 100%);
+    min-height:100vh;
+  }
+  .stars{position:fixed;inset:0;pointer-events:none;opacity:.55;
+    background-image:
+      radial-gradient(1.5px 1.5px at 8% 18%,#fff,transparent),radial-gradient(1px 1px at 22% 70%,#ffe9b8,transparent),
+      radial-gradient(1.5px 1.5px at 38% 12%,#fff,transparent),radial-gradient(1px 1px at 55% 82%,#c4b5fd,transparent),
+      radial-gradient(1.5px 1.5px at 68% 24%,#fff,transparent),radial-gradient(1px 1px at 82% 62%,#ffe9b8,transparent),
+      radial-gradient(1.5px 1.5px at 93% 14%,#fff,transparent),radial-gradient(1px 1px at 47% 40%,#fff,transparent),
+      radial-gradient(1px 1px at 14% 88%,#c4b5fd,transparent),radial-gradient(1.5px 1.5px at 76% 90%,#fff,transparent);}
+  .wrap{position:relative;max-width:1180px;margin:0 auto;padding:16px 20px 14px}
+
+  /* ── header ─────────────────────────────── */
+  header{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+  .logo{display:flex;align-items:center;gap:12px}
+  .logo .flame{width:44px;height:44px;border-radius:13px;display:grid;place-items:center;font-size:24px;
+    background:linear-gradient(145deg,var(--ember),#c2410c);box-shadow:0 8px 22px rgba(255,122,69,.45),inset 0 1px 0 rgba(255,255,255,.35)}
+  .logo h1{font-family:Georgia,"Times New Roman",serif;font-size:30px;letter-spacing:3px;line-height:1;
+    background:linear-gradient(90deg,#ffe9b8,var(--gold) 45%,var(--ember2));-webkit-background-clip:text;background-clip:text;color:transparent}
+  .logo small{display:block;font-family:inherit;font-size:11px;letter-spacing:2.6px;color:var(--muted);margin-top:4px}
+  .stats{margin-left:auto;display:flex;gap:10px;flex-wrap:wrap}
+  .pill{background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:8px 16px;
+    font-size:13px;color:var(--muted);display:flex;gap:8px;align-items:center;backdrop-filter:blur(6px)}
+  .pill b{color:var(--cream);font-size:16px;font-variant-numeric:tabular-nums}
+  .pill.combo b{color:var(--ember2)} .pill.combo.hot{border-color:var(--ember);box-shadow:0 0 16px rgba(255,122,69,.4)}
+  .icon-btn{background:var(--panel);border:1px solid var(--line);color:var(--cream);border-radius:999px;
+    width:40px;height:40px;font-size:17px;cursor:pointer;transition:.15s}
+  .icon-btn:hover{border-color:var(--gold);transform:translateY(-1px)}
+
+  /* ── layout ─────────────────────────────── */
+  main{display:grid;grid-template-columns:1fr 1.12fr;gap:16px;margin-top:14px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:22px;box-shadow:var(--shadow);backdrop-filter:blur(8px)}
+
+  /* ── arena ──────────────────────────────── */
+  .arena{position:relative;overflow:hidden;padding:18px 20px 16px;min-height:548px;display:flex;flex-direction:column}
+  .scene{position:absolute;inset:0;background:
+      radial-gradient(420px 240px at 78% 12%, rgba(255,233,184,.20), transparent 65%),
+      linear-gradient(180deg,#2a1b4a 0%,#3b2560 46%,#241640 72%,#1a1030 100%)}
+  .scene svg.hills{position:absolute;left:0;right:0;bottom:64px;width:100%;height:150px}
+  .moon{position:absolute;top:158px;right:26px;width:46px;height:46px;border-radius:50%;
+    background:radial-gradient(circle at 36% 34%,#fff8e1,#f5d78e 70%);box-shadow:0 0 44px rgba(245,215,142,.55)}
+  .arena>*{position:relative;z-index:1}
+  .arena>.scene{position:absolute;inset:0;z-index:0}
+  .foe-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+  .foe-name{font-family:Georgia,serif;font-size:25px;letter-spacing:.5px}
+  .foe-sub{color:var(--muted);font-size:13px;margin-top:2px}
+  .level-badge{background:rgba(0,0,0,.32);border:1px solid var(--line);border-radius:999px;padding:6px 13px;font-size:12.5px;color:var(--gold);white-space:nowrap}
+  .bar{height:15px;border-radius:999px;background:rgba(0,0,0,.45);border:1px solid rgba(255,255,255,.14);overflow:hidden;margin-top:10px}
+  .bar>i{display:block;height:100%;border-radius:999px;transition:width .45s cubic-bezier(.2,.9,.3,1)}
+  .bar.hp>i{background:linear-gradient(90deg,#f43f5e,#fb7185,#fda4af)}
+  .bar.atk{height:9px;margin-top:8px}
+  .bar.atk>i{background:linear-gradient(90deg,var(--ember),var(--ember2));transition:width .1s linear}
+  .bar.atk.danger>i{background:linear-gradient(90deg,#dc2626,#f87171)}
+  .bar-label{display:flex;justify-content:space-between;font-size:12px;color:var(--muted);margin-top:5px}
+  .bar-label b{color:var(--cream)}
+  .stage{flex:1;display:grid;place-items:center;position:relative;padding:6px 0 2px}
+  .beast{width:258px;height:258px;animation:bob 2.6s ease-in-out infinite;filter:drop-shadow(0 22px 18px rgba(0,0,0,.45))}
+  @keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-11px)}}
+  .beast.hit{animation:hitShake .42s ease}
+  @keyframes hitShake{0%{transform:translateX(0)}20%{transform:translateX(-13px) rotate(-3deg)}45%{transform:translateX(11px) rotate(2.5deg)}70%{transform:translateX(-6px)}100%{transform:translateX(0)}}
+  .beast.dead{animation:die .8s ease forwards}
+  @keyframes die{to{transform:translateY(26px) scale(.82) rotate(-6deg);opacity:0;filter:grayscale(.7)}}
+  .float-dmg{position:absolute;left:50%;top:1%;transform:translateX(-50%);font-family:Georgia,serif;
+    font-size:44px;font-weight:bold;color:#ffd166;text-shadow:0 3px 0 #9a3412,0 8px 26px rgba(0,0,0,.6);
+    opacity:0;pointer-events:none;white-space:nowrap;z-index:3}
+  .float-dmg.show{animation:floatUp 1.15s ease forwards}
+  .float-dmg.static{opacity:1;transform:translateX(-50%) rotate(-3deg)}
+  @keyframes floatUp{0%{opacity:0;transform:translate(-50%,14px) scale(.7)}18%{opacity:1;transform:translate(-50%,0) scale(1.12)}100%{opacity:0;transform:translate(-50%,-64px) scale(1)}}
+  .particle{position:absolute;width:9px;height:9px;border-radius:50%;pointer-events:none;z-index:2;animation:burst .8s ease-out forwards}
+  @keyframes burst{to{transform:translate(var(--dx),var(--dy)) scale(.2);opacity:0}}
+  .player-row{display:flex;align-items:center;gap:12px;background:rgba(0,0,0,.30);border:1px solid rgba(255,255,255,.10);
+    border-radius:16px;padding:11px 14px}
+  .player-row .who{font-size:13px;color:var(--muted);white-space:nowrap}
+  .player-row .who b{display:block;color:var(--cream);font-size:15px}
+  .bar.you{flex:1;margin-top:0}
+  .bar.you>i{background:linear-gradient(90deg,#059669,var(--green))}
+  .shield{color:var(--teal);font-weight:bold;font-size:14px;white-space:nowrap}
+  .arena.hurt{animation:hurtFlash .45s ease}
+  @keyframes hurtFlash{0%,100%{box-shadow:var(--shadow)}30%{box-shadow:0 0 0 3px rgba(244,63,94,.8),0 0 44px rgba(244,63,94,.55)}}
+
+  /* ── forge panel ────────────────────────── */
+  .forge{padding:18px 20px 16px;display:flex;flex-direction:column}
+  .forge h2{font-size:13px;letter-spacing:2.4px;color:var(--muted);font-weight:600}
+  .word-slots{min-height:94px;margin-top:10px;border:2px dashed rgba(245,200,107,.35);border-radius:18px;
+    background:rgba(0,0,0,.26);display:flex;align-items:center;justify-content:center;gap:8px;padding:12px;flex-wrap:wrap}
+  .word-slots .placeholder{color:#8d7bb5;font-size:15px;letter-spacing:.4px;text-align:center}
+  .word-slots.shake{animation:shake .4s ease}
+  @keyframes shake{0%,100%{transform:translateX(0)}25%{transform:translateX(-8px)}55%{transform:translateX(8px)}80%{transform:translateX(-4px)}}
+  .preview{display:flex;justify-content:space-between;align-items:center;min-height:26px;margin-top:9px;font-size:14px}
+  .preview .verdict{color:var(--muted)} .preview .verdict.good{color:var(--green);font-weight:600}
+  .preview .verdict.bad{color:var(--red)}
+  .preview .dmg{color:var(--gold);font-weight:700;font-size:16px}
+  .rack{display:grid;grid-template-columns:repeat(8,1fr);gap:9px;margin-top:8px}
+  .tile{position:relative;aspect-ratio:.86;border:none;cursor:pointer;border-radius:14px;
+    font-family:Georgia,serif;font-size:31px;font-weight:bold;color:#3b2410;
+    background:linear-gradient(160deg,#fff3d6,#f3d9a4 55%,#e5bd7d);
+    box-shadow:0 5px 0 #a97c3f,0 10px 18px rgba(0,0,0,.35),inset 0 1px 0 #fffdf4;
+    transition:transform .13s,box-shadow .13s,opacity .13s;display:grid;place-items:center}
+  .tile:hover:not(:disabled){transform:translateY(-4px)}
+  .tile:active:not(:disabled){transform:translateY(1px)}
+  .tile .val{position:absolute;right:6px;bottom:4px;font-family:inherit;font-size:12px;font-weight:700;color:#8a5a1d}
+  .tile .kind{position:absolute;left:6px;top:4px;font-size:13px}
+  .tile.ember{background:linear-gradient(160deg,#ffe3c2,#ffb347 55%,#ff7a45);color:#5c1d02;box-shadow:0 5px 0 #9a3412,0 0 20px rgba(255,122,69,.55)}
+  .tile.frost{background:linear-gradient(160deg,#e0fbff,#a5f3fc 55%,#67e8f9);color:#083344;box-shadow:0 5px 0 #0e7490,0 0 18px rgba(103,232,249,.45)}
+  .tile:disabled{opacity:.22;cursor:default;transform:scale(.94)}
+  .tile.slot{width:56px;height:64px;font-size:30px;animation:pop .18s ease}
+  @keyframes pop{from{transform:scale(.6) translateY(8px);opacity:0}}
+  .actions{display:grid;grid-template-columns:1.7fr 1fr 1fr 1fr;gap:10px;margin-top:20px}
+  .btn{border:none;cursor:pointer;border-radius:14px;padding:16px 10px;font-size:15.5px;font-weight:700;
+    font-family:inherit;transition:.15s;color:var(--cream);background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16)}
+  .btn:hover:not(:disabled){transform:translateY(-2px);border-color:var(--gold)}
+  .btn:disabled{opacity:.4;cursor:default}
+  .btn small{display:block;font-size:11px;font-weight:500;opacity:.75;margin-top:2px}
+  .btn.primary{background:linear-gradient(160deg,var(--ember2),var(--ember) 60%,#ea580c);color:#fff7ed;
+    box-shadow:0 8px 24px rgba(255,122,69,.42),inset 0 1px 0 rgba(255,255,255,.4);font-size:17px}
+  .btn.primary:disabled{box-shadow:none}
+  .legend{display:flex;gap:16px;flex-wrap:wrap;margin:14px 0 12px;font-size:12.5px;color:var(--muted)}
+  .legend b{color:var(--cream)}
+  .log{margin-top:12px;background:rgba(0,0,0,.24);border:1px solid rgba(255,255,255,.08);border-radius:14px;
+    padding:12px 14px;font-size:13.5px;color:var(--muted);min-height:44px;line-height:1.45;margin-top:auto}
+  .log b{color:var(--gold)}
+
+  /* ── bottom strip ───────────────────────── */
+  .strip{margin-top:16px;padding:12px 18px;display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+  .strip .label{font-size:12px;letter-spacing:2px;color:var(--muted)}
+  .chips{display:flex;gap:8px;flex-wrap:wrap}
+  .chip{background:rgba(245,200,107,.12);border:1px solid rgba(245,200,107,.35);color:#ffe9b8;
+    border-radius:999px;padding:5px 13px;font-size:13px;font-weight:600;letter-spacing:1px}
+  .chip em{font-style:normal;color:var(--ember2);margin-left:6px}
+  .strip .keys{margin-left:auto;font-size:12.5px;color:var(--muted)}
+  kbd{background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.22);border-bottom-width:2px;
+    border-radius:5px;padding:1px 6px;font-family:inherit;font-size:11.5px;color:var(--cream)}
+
+  /* ── overlay ────────────────────────────── */
+  .overlay{position:fixed;inset:0;z-index:20;display:grid;place-items:center;padding:20px;
+    background:rgba(12,7,24,.72);backdrop-filter:blur(7px)}
+  .overlay.hidden{display:none}
+  .sheet{max-width:620px;width:100%;text-align:center;padding:38px 42px 34px;border-radius:28px;
+    background:linear-gradient(170deg,#2e2050,#1d1436);border:1px solid var(--line);box-shadow:0 30px 80px rgba(0,0,0,.6);
+    animation:sheetIn .35s cubic-bezier(.2,.9,.3,1.2)}
+  @keyframes sheetIn{from{transform:translateY(22px) scale(.96);opacity:0}}
+  .sheet .crest{font-size:52px;line-height:1}
+  .sheet h2{font-family:Georgia,serif;font-size:42px;letter-spacing:4px;margin-top:10px;
+    background:linear-gradient(90deg,#ffe9b8,var(--gold),var(--ember2));-webkit-background-clip:text;background-clip:text;color:transparent}
+  .sheet .tag{color:var(--muted);margin-top:8px;font-size:16px}
+  .steps{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:24px 0 6px;text-align:left}
+  .step{background:rgba(0,0,0,.26);border:1px solid rgba(255,255,255,.09);border-radius:16px;padding:14px}
+  .step .n{font-size:22px}.step h3{font-size:14.5px;margin:7px 0 4px}.step p{font-size:12.5px;color:var(--muted);line-height:1.5}
+  .sheet .big-btn{margin-top:22px;border:none;cursor:pointer;border-radius:16px;padding:16px 44px;font-size:19px;font-weight:800;
+    font-family:inherit;color:#fff7ed;background:linear-gradient(160deg,var(--ember2),var(--ember) 60%,#ea580c);
+    box-shadow:0 12px 32px rgba(255,122,69,.45);transition:.15s}
+  .sheet .big-btn:hover{transform:translateY(-2px) scale(1.02)}
+  .sheet .fine{margin-top:14px;font-size:12.5px;color:#8d7bb5}
+  .result-stats{display:flex;justify-content:center;gap:26px;margin-top:20px}
+  .result-stats div b{display:block;font-size:27px;color:var(--gold)}
+  .result-stats div span{font-size:11.5px;letter-spacing:1.6px;color:var(--muted)}
+  .toast{position:fixed;left:50%;bottom:26px;transform:translate(-50%,80px);z-index:30;transition:.35s;
+    background:#2e2050;border:1px solid var(--gold);color:var(--cream);border-radius:999px;padding:12px 24px;
+    font-size:15px;box-shadow:var(--shadow)}
+  .toast.show{transform:translate(-50%,0)}
+  @media(max-width:920px){
+    main{grid-template-columns:1fr}.arena{min-height:430px}
+    .rack{grid-template-columns:repeat(4,1fr)}.steps{grid-template-columns:1fr}
+    .actions{grid-template-columns:1fr 1fr}.strip .keys{display:none}
+  }
+</style>
+</head>
+<body>
+<div class="stars"></div>
+<div class="wrap">
+  <header>
+    <div class="logo">
+      <div class="flame">🔥</div>
+      <div><h1>EMBERLEX</h1><small>FORGE WORDS · FELL BEASTS</small></div>
+    </div>
+    <div class="stats">
+      <div class="pill">⭐ Score <b id="uiScore">0</b></div>
+      <div class="pill">🏆 Best <b id="uiBest">0</b></div>
+      <div class="pill combo" id="comboPill">🔥 Combo <b id="uiCombo">×0</b></div>
+      <button class="icon-btn" id="btnSound" title="Sound on/off">🔊</button>
+      <button class="icon-btn" id="btnPause" title="Pause (Esc)">⏸</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- Arena -->
+    <section class="card arena" id="arena">
+      <div class="scene">
+        <div class="moon"></div>
+        <svg class="hills" viewBox="0 0 600 150" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0,95 Q120,45 260,82 T600,70 V150 H0 Z" fill="#2c1c50"/>
+          <path d="M0,122 Q160,82 330,112 T600,104 V150 H0 Z" fill="#1e1238"/>
+          <g fill="#150c2a"><path d="M52 118 l9-30 9 30z"/><path d="M70 122 l7-22 7 22z"/>
+          <path d="M512 116 l9-30 9 30z"/><path d="M532 120 l7-22 7 22z"/></g>
+        </svg>
+      </div>
+      <div class="foe-head">
+        <div>
+          <div class="foe-name" id="foeName">Puddle Slime</div>
+          <div class="foe-sub" id="foeSub">It fears long words.</div>
+        </div>
+        <div class="level-badge" id="levelBadge">LEVEL 1 / 5</div>
+      </div>
+      <div class="bar hp"><i id="foeHpBar" style="width:100%"></i></div>
+      <div class="bar-label"><span>Beast HP</span><b id="foeHpText">60 / 60</b></div>
+      <div class="bar atk" id="atkBarWrap"><i id="atkBar" style="width:100%"></i></div>
+      <div class="bar-label"><span>⚔️ Beast attacks in</span><b id="atkText">14s</b></div>
+
+      <div class="stage" id="stage">
+        <div class="beast" id="beast"></div>
+        <div class="float-dmg" id="floatDmg"></div>
+      </div>
+
+      <div class="player-row">
+        <div class="who">🧙 You, the Wordsmith<b id="youHpText">100 HP</b></div>
+        <div class="bar you"><i id="youHpBar" style="width:100%"></i></div>
+        <div class="shield" id="shieldText">🛡️ 0</div>
+      </div>
+    </section>
+
+    <!-- Forge -->
+    <section class="card forge">
+      <h2>⚒️ THE WORD FORGE — BUILD A WORD, STRIKE THE BEAST</h2>
+      <div class="word-slots" id="wordSlots"><span class="placeholder">Click tiles or type letters…<br>3+ letters make a strike · 6+ earns 🛡️ shield · 7+ is a CRITICAL</span></div>
+      <div class="preview">
+        <span class="verdict" id="verdict">Your forge is cold. Feed it letters.</span>
+        <span class="dmg" id="dmgPreview"></span>
+      </div>
+      <div class="rack" id="rack"></div>
+      <div class="actions">
+        <button class="btn primary" id="btnForge" disabled>⚒️ FORGE &amp; STRIKE<small>Enter</small></button>
+        <button class="btn" id="btnClear">⌫ Clear<small>Backspace</small></button>
+        <button class="btn" id="btnShuffle">🔀 Shuffle<small>Space</small></button>
+        <button class="btn" id="btnHint">💡 Hint <span id="hintCount">(3)</span><small>Tab · −15 pts</small></button>
+      </div>
+      <div class="legend">
+        <span>🔥 <b>Ember tile</b> — letter counts double</span>
+        <span>❄️ <b>Frost tile</b> — delays the beast +4s</span>
+        <span>⭐ Rare letters (J Q X Z) hit hardest</span>
+      </div>
+      <div class="log" id="log">The beast watches you. Spell something brave.</div>
+    </section>
+  </main>
+
+  <section class="card strip">
+    <span class="label">FORGED WORDS</span>
+    <div class="chips" id="chips"><span style="color:var(--muted);font-size:13px">None yet — your legend starts with one word.</span></div>
+    <span class="keys"><kbd>A</kbd>–<kbd>Z</kbd> type · <kbd>Enter</kbd> strike · <kbd>⌫</kbd> undo · <kbd>Space</kbd> shuffle · <kbd>Tab</kbd> hint</span>
+  </section>
+</div>
+
+<!-- Start / result overlay -->
+<div class="overlay" id="overlay">
+  <div class="sheet">
+    <div class="crest" id="sheetCrest">🔥</div>
+    <h2 id="sheetTitle">EMBERLEX</h2>
+    <p class="tag" id="sheetTag">Five beasts guard the Lexicon Vault.<br>Your only weapon is vocabulary.</p>
+    <div class="steps" id="sheetSteps">
+      <div class="step"><div class="n">🧩</div><h3>1 · Build</h3><p>Click tiles or type to spell a word of 3+ letters from your 8 tiles.</p></div>
+      <div class="step"><div class="n">⚒️</div><h3>2 · Forge</h3><p>Press Enter to strike. Longer &amp; rarer letters deal more damage and grow your combo.</p></div>
+      <div class="step"><div class="n">🐉</div><h3>3 · Survive</h3><p>The beast attacks when its orange bar empties. Frost tiles ❄️ buy time; 6+ letters earn shield.</p></div>
+    </div>
+    <div class="result-stats" id="resultStats" style="display:none"></div>
+    <button class="big-btn" id="btnMain">▶&nbsp; Start Forging</button>
+    <p class="fine" id="sheetFine">Keyboard + mouse · works fully offline · no two runs alike</p>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+/* ═══════════════ 3 · Dictionary & data ═══════════════
+   A curated core vocabulary. Plurals / -ed / -ing forms of listed words are
+   also accepted (see isWord), which keeps the forge forgiving and fast.   */
+const WORDS = ("cat dog sun moon star fire water earth wind rain snow tree leaf rock stone gold iron wood king queen " +
+"love hope dream song book word game play run jump swim fly sing dance laugh smile happy brave strong quick bright " +
+"dark light night day dawn dusk sky cloud storm thunder river ocean sea lake hill mountain forest desert island bridge " +
+"castle tower dragon wizard witch knight sword shield arrow magic spell potion crystal ember flame frost shadow spirit " +
+"heart soul mind body hand eye foot head hair face voice sound music drum bell horn harp " +
+"apple pear grape lemon melon berry peach plum bread cake honey milk cheese egg rice soup salt sugar tea wine " +
+"house home door window wall roof room hall stair garden gate road path street town city farm field barn " +
+"horse wolf bear lion tiger eagle owl fox deer rabbit mouse snake frog fish bird duck goat sheep pig cow " +
+"red blue green yellow purple orange pink brown black white silver copper bronze pearl ruby diamond " +
+"big small tall short long wide deep high low fast slow soft hard warm cold hot cool dry wet clean " +
+"good great grand noble royal wild free true wise kind bold proud merry jolly lucky " +
+"time year week hour minute moment morning evening winter summer spring autumn season today tomorrow " +
+"friend family mother father sister brother child baby man woman people folk hero legend story tale myth saga " +
+"quest journey voyage travel wander roam sail ride climb hunt chase escape rescue battle fight victory glory honor " +
+"forge hammer anvil steel blade armor crown throne jewel treasure vault key lock chain ring amulet scroll rune glyph " +
+"lexicon vault ember dragon slime goblin troll ogre hydra phoenix griffin unicorn kraken basilisk chimera " +
+"about above across after again against all almost alone along already also although always among angel angle animal " +
+"answer apple arch area army around arrow artist ask atom aunt author autumn avenue awake award " +
+"baby back badge bag bake balance ball band bank bar bare bark barn base basic basket bath battle bay beach beam bean bear beat beauty become bed bee beef before begin behave behind bell below belt bench berry beside best better between beyond bicycle big bill bird birth bit blade blame blank blast blaze bleed bless blind block blood blow blue board boat body boil bold bolt bomb bond bone book boost boot border borrow boss bother bottle bottom bounce box brain branch brave bread break breath breeze brick bridge brief bright bring broad broken brook broom brother brown brush bubble bucket build bullet bundle burden burn burst bury bus bush butter button buy " +
+"cabin cable cage cake calm camel camp canal candle canvas canyon cap captain card care cargo carpet carry cart carve case cash castle casual cat catch cattle cause cave ceiling center century chain chair chalk chamber chance change chant chaos chapter charge charm chart chase cheap check cheese chest chicken chief child chill chip chocolate choice choose chop circle circus citizen city civil claim class claw clay clean clear clerk clever click cliff climb clock close cloth cloud club clue coach coast code coffee coin cold collect color column comb come comedy comfort comic command common company compare compass compete complete compose concert conduct cone confuse connect consent consist contact contain content contest context control cook cool copper copy coral core corn corner correct cost cotton couch count county couple course cousin cover crack craft crash crazy cream create credit creek crew crib crime crisp crop cross crowd crown crude cruel cruise crumb crush cry crystal culture cup cure curious current curtain curve cushion custom cut cycle " +
+"dance danger dare dark dawn dead deal dear death debate debris decade decide declare decorate deep deer defeat defend define degree delay delight deliver demand dense dent deny depart depend deposit depth desert design desk detail detect develop device devote diagram dial diamond diary dice diesel diet differ dig dinner direct dirt disco discover discuss disease dish dismiss display distance ditch dive divide doctor dodge dog doll domain donate door dose double doubt dove dozen draft dragon drain drama draw dream dress drift drill drink drive drop drown drum dry duck dull dump dust dutch duty dwarf dwell " +
+"eager eagle early earn earth ease east easy eat echo edge edit educate effort egg either elbow elder elect elegant element elephant elevator elite else embark emerge emit emotion empire employ empty enable encounter end enemy energy engine enjoy enough enter entire entry equal equip error escape essay estate ethics evening event every evil exact exam example excess exchange excite excuse exercise exile exist exit expand expect explain explode explore export expose express extend extra eye " +
+"fabric face fact fade faint fair faith fall false fame family fancy farm fashion fast fate father faucet fault favor fear feast feather feature february federal fee feed feel fellow fence festival fetch fever fiber fiction field fierce figure file fill film final finance find fine finger finish fire firm first fish fit fitness fix flag flame flash flat flavor flee fleet flesh flight float flock flood floor flour flow fluent fluid flush fly foam focus fog foil fold folk follow food fool foot force forest forget fork formal format former fortune forum forward fossil foster found fountain fox fraction frame free freeze frequent fresh friend fringe frog front frost fruit fuel full fun funny furnace fury future " +
+"gain galaxy gallery game gap garage garden garlic garment gas gather gauge gaze gear gem gender general genius genre gentle genuine gesture ghost giant gift giggle ginger giraffe girl give glad glance glare glass glide glimpse globe glory glove glow glue goat goddess gold golf good goose gorge govern gown grab grace grade grain grand grant grape graph grasp grass grave gravity great green greet grief grin grip grit grocery ground group grove grow guard guess guest guide guild guilt guitar gun " +
+"habit hair half hall hammer hamster hand handle hang happen happy harbor hard harm harvest hat have hazard head health hear heart heavy hedge heel height helicopter helmet help hence herb hero hidden high highway hill hint hip hire history hit hobby hockey hold hole hollow holy home honey hood hope horn horror horse hotel hour house hover hub huge human humble humor hunt hurry hurt husband hybrid " +
+"ice icon idea ideal identify idle ignore ill image imagine immense immune impact impose improve impulse inch income index indoor infant infect inform ingredient initial injury inner input insect inside insist inspire install intact intake integer intend intense interact interest internal invite involve iron island issue item ivory " +
+"jacket jaguar jam jar jazz jeans jelly jewel job join joint joke journal journey joy judge juice jump jungle junior junk just " +
+"keen keep kernel kettle key kick kid kidney kind kingdom kiss kit kitchen kite kitten knee knife knock know " +
+"label labor ladder lady lake lamp land lane language lap large laser last late laugh laundry lava law lawn lawsuit layer lazy lead leaf league lean learn leather leave lecture left leg legal leisure lemon lend length lens lesson letter level lever liberty library license life lift light like limb limit line link lion liquid list listen little live lizard load loan lobster local lock lodge logic lonely long look loop loose lord lose loss loud lounge love loyal luck luggage lumber lunar lunch luxury lyric " +
+"machine magic magnet maid mail main major make mammal manage manner manual maple marble march margin marine market marriage mask mass master match mate math matter maximum maze meadow meal mean measure meat mechanic medal media melt member memory mental mention menu mercy merge merit merry metal method middle might mild milk mill mind mine minimum minor mint minute miracle mirror misery miss mistake mix mobile mode model modern modest moment monitor monkey monster month mood moon moral morning mortal moss most motel mother motion motor mount mouse mouth move movie much mud muscle museum music must mutual mystery myth " +
+"nail name narrow nation native nature near neat neck need needle negative neglect neighbor neither nerve nest net network neutral never new news next nice night noble noise nominee noodle normal north nose notable note nothing notice notion novel now nuclear number nurse nut " +
+"oak obey object obligate obscure observe obtain obvious occur ocean odd off offer often oil old olive olympic omit once one onion only open opera opinion oppose optic option orange orbit orchard order organ origin other otter ought ounce outcome outer output outside oval oven over own owner oxygen oyster " +
+"pace pack paddle page pain paint pair palace palm panda panel panic panther paper parade parent park parrot part party pass patch path patient patrol pattern pause pave pay peace peach peak peanut pearl peasant pedal peel peer pen penalty pencil people pepper perfect perform perhaps period permit person pest pet phase phone photo phrase piano pick picture piece pig pigeon pile pilot pine pink pioneer pipe pirate pitch pity pivot pizza place plain plan plane planet plant plastic plate play plaza pleasant please pledge plenty plot plus pocket poem poet point polar police policy polish polite poll pond pony pool popular portion pose position possess post potato pottery pound pour powder power praise predict prefer premise prepare present pretty prevent price pride priest prime prince print prior prison private prize problem process produce profit program project promise prompt proof proper prose protect proud prove provide public pudding pull pulp pulse pumpkin punch pupil purchase purity purpose push put puzzle pyramid " +
+"quake quality quantum quarter queen query quest question quick quiet quilt quit quiz quote " +
+"rabbit raccoon race rack radar radio rail rain raise rally ramp ranch random range rapid rare rate rather raven raw reach react read ready realm reap rear reason rebel recall receive recent recipe record recycle reduce reef refer reflect reform refuse regard region regret regular reign relax relay relief rely remain remark remedy remember remind remote render rent repair repeat replace reply report rescue resemble reserve reset resist resort resource respect respond rest restore result resume retain retire return reunion reveal revenue review reward rhyme rhythm rib ribbon rice rich ride ridge rifle right rigid ring riot ripe ripple rise risk rival river road roam roar roast robe robot robust rocket romance roof rookie room root rope rose rotate rough round route royal rub rude rug rule run rural rust " +
+"sacred saddle safe saga sail saint salad salary sale salon salt salute same sample sand sapphire sarcasm sash satin sauce save scale scan scar scare scatter scene scheme scholar school science scissors scout scrap screen script scrub sea search season seat second secret section secure seed seek seem segment select sell seminar senior sense sentence separate series serious serve session set settle seven severe shade shadow shaft shake shallow share shark sharp shed shell sheriff shield shift shine ship shirt shock shoe shoot shop shore short shout shove show shower shred shrimp shrug shuffle shut shy sick side sigh sight sign signal silence silk silly silver similar simple since sing single sink siren sister situate six size skate sketch ski skill skin skirt skull sky slab slam sleep slice slide slight slim slogan slot slow small smart smash smell smile smoke smooth snack snail snake snap snow soap soccer social sock soda sofa soft soil solar soldier solid solution solve some son song soon sophisticated sorry sort soul sound soup source south space spare spark speak special species speed spell spend sphere spice spider spike spin spirit split sponsor spoon sport spot spring square squeeze squirrel stable stadium staff stage stair stake stamp stand star stare start state station statue stay steady steak steal steam steel steep steer stem step stick still sting stock stomach stone stool story stove straight strange strategy stream street strength stress stretch strict strike string strip stroke strong structure struggle student studio study stuff style subject submit success such sudden suffer sugar suggest suit sulfur summer summit sun super supply supreme sure surface surge surprise surround survey survive suspect sustain swallow swamp swap swarm swear sweat sweep sweet swell swift swim swing switch sword symbol symptom system " +
+"table tackle tactic tail take tale talent talk tall tame tank tap tape target task taste tattoo teach team tear temple tempo tenant tend tennis tension tent term terrace test text thank theater theme theory therapy there thick thief thing think third thirst thorn thorough thought thousand thread threat three thrill thrive throat throne throw thumb thunder thus ticket tide tidy tie tiger tight tile till timber time tin tiny tire tissue title toast today toddler toe together tomato tomorrow tone tongue tonight tool tooth top topic torch tornado tortoise toss total touch tough tour toward tower town toy trace track trade trail train trait transfer trap travel tray treasure treat tree tremble trench trend trial tribe trick trigger trim trio trip troop trouble trout truck true truly trumpet trust truth try tube tuition tumble tune tunnel turkey turn turtle tutor twelve twenty twice twin twist two type typical " +
+"ugly ultimate umbrella uncle uncover under undo unfair unfold union unique unit universe unknown unlock until unusual update upgrade upon upper urban urge usage use used useful usual utility utmost utter " +
+"vacant vacuum vague valid valley valve van vanish vapor various vary vast vault vegetable vehicle velvet vendor venture venue verb verdict version very vessel veteran via vibrant victim victory video view village vine vintage vinyl violin virtual virus visible vision visit visual vital vivid vocal voice void volcano volume vote voyage " +
+"wade wage wagon waist wait wake walk wall walnut wander want ward warm warn warp wash waste watch water wave wax way weak wealth weapon wear weasel weather weave web wedding week weep weigh weird welcome well west wet whale what wheat wheel when where whip whisper whistle white who whole whose wide wife wild will win wind window wine wing wink winner winter wipe wire wisdom wise wish witch with witness wolf woman wonder wood wool word work world worry worth wrap wreck wrestle wrist write wrong " +
+"yard year yellow yield yoga young youth " +
+"zebra zenith zero zone zoom").split(/\s+/);
+const DICT = new Set(WORDS);
+const SEEDS = WORDS.filter(w => w.length >= 6 && w.length <= 7);
+const VALUES = {a:1,b:3,c:3,d:2,e:1,f:4,g:2,h:4,i:1,j:8,k:5,l:1,m:3,n:1,o:1,p:3,q:10,r:1,s:1,t:1,u:1,v:4,w:4,x:8,y:4,z:10};
+const BAG = "aaaaaaaaabbccddddeeeeeeeeeeeeffggghhiiiiiiiiijkllllmmnnnnnnooooooooppqrrrrrrssssttttttuuuuvvwwxyyz";
+const FOES = [
+  {name:"Puddle Slime",   sub:"It fears long words.",            kind:"slime",  hp:60,  atk:7,  every:15},
+  {name:"Dusk Bat",       sub:"Fast wings, faster temper.",      kind:"bat",    hp:95,  atk:9,  every:13},
+  {name:"Moss Golem",     sub:"Slow, ancient, very annoyed.",    kind:"golem",  hp:140, atk:12, every:13},
+  {name:"Hexfire Witch",  sub:"She grades your spelling. Harshly.",kind:"witch",hp:175, atk:14, every:12},
+  {name:"Vael, Vault Dragon", sub:"Keeper of the Lexicon Vault.", kind:"dragon",hp:240, atk:17, every:12},
+];
+
+/* Cute original SVG beasts (drawn in code — no image assets). */
+function beastSVG(kind){
+  const eyes = (x1,x2,y,r=7)=>`<circle cx="${x1}" cy="${y}" r="${r}" fill="#fff"/><circle cx="${x2}" cy="${y}" r="${r}" fill="#fff"/>
+    <circle cx="${x1+1}" cy="${y+1}" r="${r*.48}" fill="#241640"/><circle cx="${x2+1}" cy="${y+1}" r="${r*.48}" fill="#241640"/>`;
+  const art = {
+    slime:`<ellipse cx="120" cy="205" rx="82" ry="16" fill="rgba(0,0,0,.35)"/>
+      <path d="M38 196 Q34 96 120 78 Q206 96 202 196 Q160 210 120 208 Q80 210 38 196Z" fill="#34d399"/>
+      <path d="M58 150 Q66 104 104 92" stroke="#a7f3d0" stroke-width="13" fill="none" stroke-linecap="round" opacity=".8"/>
+      ${eyes(92,148,142,11)}<path d="M104 172 Q120 184 136 172" stroke="#065f46" stroke-width="6" fill="none" stroke-linecap="round"/>
+      <circle cx="66" cy="166" r="10" fill="#fda4af" opacity=".75"/><circle cx="174" cy="166" r="10" fill="#fda4af" opacity=".75"/>`,
+    bat:`<ellipse cx="120" cy="212" rx="70" ry="13" fill="rgba(0,0,0,.35)"/>
+      <path d="M78 118 Q18 74 8 128 Q34 122 30 152 Q58 138 80 158Z" fill="#6d28d9"/>
+      <path d="M162 118 Q222 74 232 128 Q206 122 210 152 Q182 138 160 158Z" fill="#6d28d9"/>
+      <ellipse cx="120" cy="140" rx="52" ry="58" fill="#8b5cf6"/>
+      <path d="M84 96 L76 58 L108 82Z" fill="#8b5cf6"/><path d="M156 96 L164 58 L132 82Z" fill="#8b5cf6"/>
+      <path d="M86 90 L82 70 L98 82Z" fill="#fda4af"/><path d="M154 90 L158 70 L142 82Z" fill="#fda4af"/>
+      ${eyes(100,140,128,10)}<path d="M104 158 Q120 170 136 158" stroke="#2e1065" stroke-width="5" fill="none" stroke-linecap="round"/>
+      <path d="M108 162 l5 12 5-12zM124 162 l5 12 5-12z" fill="#fff"/>`,
+    golem:`<ellipse cx="120" cy="214" rx="84" ry="14" fill="rgba(0,0,0,.35)"/>
+      <rect x="34" y="120" width="38" height="78" rx="16" fill="#78716c"/><rect x="168" y="120" width="38" height="78" rx="16" fill="#78716c"/>
+      <rect x="62" y="86" width="116" height="122" rx="30" fill="#a8a29e"/>
+      <rect x="62" y="86" width="116" height="34" rx="17" fill="#65a30d"/>
+      <circle cx="88" cy="96" r="9" fill="#84cc16"/><circle cx="150" cy="92" r="11" fill="#84cc16"/><circle cx="122" cy="100" r="7" fill="#a3e635"/>
+      ${eyes(96,144,140,9)}<rect x="98" y="170" width="44" height="9" rx="4.5" fill="#44403c"/>
+      <circle cx="120" cy="196" r="9" fill="#5eead4"/><path d="M76 118 l14 12 M164 128 l-12 14" stroke="#78716c" stroke-width="5" stroke-linecap="round"/>`,
+    witch:`<ellipse cx="120" cy="214" rx="72" ry="13" fill="rgba(0,0,0,.35)"/>
+      <path d="M62 208 Q78 128 120 124 Q162 128 178 208Z" fill="#4c1d95"/>
+      <circle cx="120" cy="104" r="40" fill="#fcd9b8"/>
+      <path d="M120 6 Q132 44 168 66 Q120 84 72 66 Q104 44 120 6Z" fill="#312e81"/>
+      <ellipse cx="120" cy="70" rx="66" ry="13" fill="#312e81"/><rect x="104" y="52" width="32" height="16" rx="4" fill="#f5c86b"/>
+      ${eyes(104,136,104,7)}<path d="M108 128 Q120 136 132 128" stroke="#9a3412" stroke-width="5" fill="none" stroke-linecap="round"/>
+      <circle cx="88" cy="120" r="8" fill="#fda4af" opacity=".8"/><circle cx="152" cy="120" r="8" fill="#fda4af" opacity=".8"/>
+      <path d="M168 150 L206 96" stroke="#92400e" stroke-width="7" stroke-linecap="round"/>
+      <path d="M206 78 l5 13 13 2 -10 9 3 13 -11-7 -11 7 3-13 -10-9 13-2z" fill="#ffd166"/>`,
+    dragon:`<ellipse cx="120" cy="216" rx="88" ry="14" fill="rgba(0,0,0,.4)"/>
+      <path d="M72 108 Q14 58 6 118 Q36 108 34 142 Q58 124 76 140Z" fill="#b91c1c"/>
+      <path d="M168 108 Q226 58 234 118 Q204 108 206 142 Q182 124 164 140Z" fill="#b91c1c"/>
+      <ellipse cx="120" cy="152" rx="58" ry="60" fill="#dc2626"/>
+      <ellipse cx="120" cy="168" rx="34" ry="42" fill="#fde68a"/>
+      <path d="M92 176 h56 M96 194 h48" stroke="#d97706" stroke-width="4" stroke-linecap="round"/>
+      <circle cx="120" cy="82" r="42" fill="#dc2626"/>
+      <path d="M88 52 L76 20 L106 40Z" fill="#fde68a"/><path d="M152 52 L164 20 L134 40Z" fill="#fde68a"/>
+      <ellipse cx="120" cy="100" rx="24" ry="16" fill="#fca5a5"/>
+      <circle cx="111" cy="97" r="3.5" fill="#7f1d1d"/><circle cx="129" cy="97" r="3.5" fill="#7f1d1d"/>
+      <path d="M104 108 l5 11 5-11zM126 108 l5 11 5-11z" fill="#fff"/>
+      ${eyes(100,140,74,9)}
+      <path d="M176 196 Q220 196 224 160" stroke="#dc2626" stroke-width="17" fill="none" stroke-linecap="round"/>
+      <path d="M224 160 l-4-20 16 12z" fill="#f5c86b"/>`,
+  };
+  return `<svg viewBox="0 0 240 240" width="100%" height="100%" role="img" aria-label="${kind}">${art[kind]||art.slime}</svg>`;
+}
+
+/* ═══════════════ 4 · Game state ═══════════════ */
+const $ = id => document.getElementById(id);
+const rnd = n => Math.floor(Math.random()*n);
+const pick = a => a[rnd(a.length)];
+let S = null;               // whole run state
+let soundOn = true, audio = null;
+
+function freshState(){
+  return { started:false, paused:false, over:false, level:1, score:0, combo:0, bestCombo:0,
+    youHP:100, youMax:100, shield:0, hints:3, words:0, longest:"",
+    rack:[], selected:[], usedWords:new Set(), history:[],
+    foe:null, atkLeft:0, nextId:1, endless:false };
+}
+function foeFor(level){
+  const base = FOES[Math.min(level, FOES.length)-1];
+  const extra = Math.max(0, level - FOES.length);           // endless scaling
+  return { ...base, name: extra? base.name+" +" + extra : base.name,
+    max: base.hp + extra*45, hp: base.hp + extra*45,
+    atk: base.atk + extra*3, every: Math.max(8, base.every - extra) };
+}
+
+/* ═══════════════ 5 · Rack & word logic ═══════════════ */
+function makeTile(letter, forceKind){
+  const roll = Math.random();
+  const kind = forceKind || (roll < .13 ? "ember" : roll < .21 ? "frost" : "normal");
+  return { id:S.nextId++, letter, kind };
+}
+function randomLetter(){ return BAG[rnd(BAG.length)]; }
+/* Seed the rack from a real 6–7 letter word so a strong play always exists. */
+function seedRack(){
+  const seed = pick(SEEDS).split("");
+  while (seed.length < 8) seed.push(randomLetter());
+  S.rack = seed.map(l => makeTile(l, "normal"));
+  S.rack[rnd(8)].kind = "ember";
+  if (Math.random() < .55) S.rack[rnd(8)].kind = "frost";
+  shuffleRack(false);
+  S.selected = [];
+}
+function shuffleRack(renderIt = true){
+  for (let i = S.rack.length-1; i > 0; i--){ const j = rnd(i+1); [S.rack[i],S.rack[j]] = [S.rack[j],S.rack[i]]; }
+  if (renderIt){ render(); blip(520,.05,"sine",.04); }
+}
+function selectedTiles(){ return S.selected.map(id => S.rack.find(t => t.id === id)).filter(Boolean); }
+function currentWord(){ return selectedTiles().map(t => t.letter).join(""); }
+function isWord(w){
+  if (w.length < 3) return false;
+  if (DICT.has(w)) return true;
+  const bases = [];
+  if (w.endsWith("ies")) bases.push(w.slice(0,-3)+"y");
+  if (w.endsWith("es"))  bases.push(w.slice(0,-2));
+  if (w.endsWith("s"))   bases.push(w.slice(0,-1));
+  if (w.endsWith("ed"))  bases.push(w.slice(0,-2), w.slice(0,-1));
+  if (w.endsWith("ing")) bases.push(w.slice(0,-3), w.slice(0,-3)+"e", w.slice(0,-4));
+  if (w.endsWith("er") || w.endsWith("ly")) bases.push(w.slice(0,-2));
+  return bases.some(b => b.length >= 3 && DICT.has(b));
+}
+function wordDamage(tiles){
+  if (!tiles.length) return 0;
+  const base = tiles.reduce((sum,t) => sum + VALUES[t.letter] * (t.kind==="ember" ? 2 : 1), 0);
+  let dmg = base * (1 + (tiles.length-3) * .35) + S.combo * 2;
+  if (tiles.length >= 7) dmg *= 1.5;                        // critical
+  return Math.max(1, Math.round(dmg));
+}
+function formable(word, letters){
+  const pool = [...letters];
+  for (const ch of word){ const i = pool.indexOf(ch); if (i < 0) return false; pool.splice(i,1); }
+  return true;
+}
+function bestHint(){
+  const letters = S.rack.map(t => t.letter);
+  let best = null;
+  for (const w of WORDS)
+    if (w.length >= 3 && w.length <= 8 && !S.usedWords.has(w) && formable(w, letters))
+      if (!best || w.length > best.length) best = w;
+  return best;
+}
+function ensurePlayable(){
+  if (!bestHint()){ seedRack(); log("✨ No word was possible — the forge reshapes your letters!"); }
+}
+
+/* ═══════════════ 6 · Combat loop ═══════════════ */
+function startRun(){
+  S = freshState(); S.started = true;
+  startLevel(1);
+  hideOverlay();
+  log("⚒️ Spell a word, press <b>Enter</b> to strike. Longer words hit harder!");
+}
+function startLevel(level){
+  S.level = level; S.foe = foeFor(level); S.atkLeft = S.foe.every;
+  S.hints = 3; S.combo = 0; S.selected = [];
+  seedRack(); render();
+  $("beast").classList.remove("dead","hit");
+}
+function forge(){
+  if (!S.started || S.paused || S.over) return;
+  const tiles = selectedTiles(), word = currentWord();
+  if (word.length < 3) return;
+  if (!isWord(word) || S.usedWords.has(word)){
+    S.combo = 0;
+    $("wordSlots").classList.remove("shake"); void $("wordSlots").offsetWidth;
+    $("wordSlots").classList.add("shake");
+    log(S.usedWords.has(word)
+      ? `♻️ <b>${word.toUpperCase()}</b> was already forged this run — find a fresh word!`
+      : `💨 <b>${word.toUpperCase()}</b> fizzles… not in the Lexicon. Combo lost.`);
+    blip(160,.18,"sawtooth",.05); render(); return;
+  }
+  const dmg = wordDamage(tiles), crit = tiles.length >= 7;
+  const frosts = tiles.filter(t => t.kind === "frost").length;
+  S.usedWords.add(word); S.words++;
+  if (word.length > S.longest.length) S.longest = word;
+  S.combo++; S.bestCombo = Math.max(S.bestCombo, S.combo);
+  S.score += dmg * 10 + tiles.length * 15;
+  S.foe.hp = Math.max(0, S.foe.hp - dmg);
+  if (tiles.length >= 6){ S.shield += 8; }
+  if (frosts){ S.atkLeft = Math.min(S.foe.every, S.atkLeft + frosts*4); }
+  S.history.unshift({word, dmg}); S.history = S.history.slice(0,7);
+  /* replace spent tiles */
+  const spent = new Set(S.selected);
+  S.rack = S.rack.map(t => spent.has(t.id) ? makeTile(randomLetter()) : t);
+  S.selected = [];
+  hitFX(dmg, crit, frosts);
+  log(`${crit?"💥 <b>CRITICAL!</b> ":"⚒️ "}<b>${word.toUpperCase()}</b> strikes for <b>${dmg}</b>!` +
+      (tiles.length>=6 ? " 🛡️ +8 shield." : "") + (frosts ? ` ❄️ Beast delayed +${frosts*4}s.` : ""));
+  ensurePlayable(); render();
+  if (S.foe.hp <= 0) setTimeout(levelCleared, 650);
+}
+function beastAttacks(){
+  let dmg = S.foe.atk + rnd(5);
+  const blocked = Math.min(S.shield, dmg);
+  S.shield -= blocked; dmg -= blocked;
+  S.youHP = Math.max(0, S.youHP - dmg);
+  S.combo = 0; S.atkLeft = S.foe.every;
+  $("arena").classList.remove("hurt"); void $("arena").offsetWidth; $("arena").classList.add("hurt");
+  log(`⚔️ <b>${S.foe.name}</b> hits you for <b>${dmg}</b>${blocked?` (🛡️ blocked ${blocked})`:""}! Combo lost.`);
+  blip(110,.25,"square",.06); render();
+  if (S.youHP <= 0) gameOver();
+}
+function levelCleared(){
+  if (S.over) return;
+  $("beast").classList.add("dead");
+  const bonus = 150 + S.level * 50;
+  S.score += bonus; S.youHP = Math.min(S.youMax, S.youHP + 25);
+  saveBest(); render(); fanfare();
+  const finalBoss = S.level === FOES.length && !S.endless;
+  showSheet({
+    crest: finalBoss ? "👑" : "🏆",
+    title: finalBoss ? "VAULT OPENED!" : "BEAST FELLED!",
+    tag: finalBoss
+      ? `Vael bows to your vocabulary. The Lexicon Vault is yours!<br>Bonus +${bonus} · healed +25 HP`
+      : `${S.foe.name} dissolves into alphabet soup.<br>Bonus +${bonus} · healed +25 HP`,
+    button: finalBoss ? "♾️ Continue Endless" : `▶ Face Level ${S.level+1}`,
+    stats: true,
+    onClick: () => { if (finalBoss) S.endless = true; hideOverlay(); startLevel(S.level+1);
+      log(`🐾 A new foe approaches: <b>${S.foe.name}</b>.`); }
+  });
+}
+function gameOver(){
+  S.over = true; saveBest(); blip(90,.6,"sawtooth",.07);
+  showSheet({
+    crest:"💀", title:"THE FORGE GOES COLD",
+    tag:`${S.foe.name} wins this round — but every wordsmith<br>learns one more word from defeat.`,
+    button:"↻ Forge Again", stats:true,
+    onClick: startRun
+  });
+}
+/* attack timer */
+setInterval(() => {
+  if (!S || !S.started || S.paused || S.over || !$("overlay").classList.contains("hidden")) return;
+  S.atkLeft -= .1;
+  if (S.atkLeft <= 0) beastAttacks(); else renderTimer();
+}, 100);
+
+/* ═══════════════ 7 · Rendering & FX ═══════════════ */
+function tileHTML(t, slot){
+  const kindIcon = t.kind==="ember" ? "🔥" : t.kind==="frost" ? "❄️" : "";
+  const used = !slot && S.selected.includes(t.id);
+  return `<button class="tile ${t.kind} ${slot?"slot":""}" data-id="${t.id}" ${used?"disabled":""}
+    title="${t.letter.toUpperCase()} · ${VALUES[t.letter]} pts${t.kind!=="normal"?" · "+t.kind:""}">
+    ${kindIcon?`<span class="kind">${kindIcon}</span>`:""}${t.letter.toUpperCase()}
+    <span class="val">${VALUES[t.letter]}</span></button>`;
+}
+function render(){
+  if (!S || !S.foe) return;
+  $("uiScore").textContent = S.score.toLocaleString();
+  $("uiBest").textContent = Math.max(S.score, +(localStorage.getItem("emberlexBest")||0)).toLocaleString();
+  $("uiCombo").textContent = "×" + S.combo;
+  $("comboPill").classList.toggle("hot", S.combo >= 3);
+  $("foeName").textContent = S.foe.name;
+  $("foeSub").textContent = S.foe.sub;
+  $("levelBadge").textContent = S.endless || S.level > FOES.length
+    ? `ENDLESS · LEVEL ${S.level}` : `LEVEL ${S.level} / ${FOES.length}`;
+  $("foeHpBar").style.width = (S.foe.hp / S.foe.max * 100) + "%";
+  $("foeHpText").textContent = `${S.foe.hp} / ${S.foe.max}`;
+  $("beast").innerHTML = beastSVG(S.foe.kind);
+  $("youHpBar").style.width = (S.youHP / S.youMax * 100) + "%";
+  $("youHpText").textContent = `${S.youHP} HP`;
+  $("shieldText").textContent = `🛡️ ${S.shield}`;
+  $("hintCount").textContent = `(${S.hints})`;
+  $("btnHint").disabled = S.hints <= 0;
+  renderTimer();
+  /* word slots + preview */
+  const tiles = selectedTiles(), word = currentWord();
+  $("wordSlots").innerHTML = tiles.length
+    ? tiles.map(t => tileHTML(t, true)).join("")
+    : `<span class="placeholder">Click tiles or type letters…<br>3+ letters make a strike · 6+ earns 🛡️ shield · 7+ is a CRITICAL</span>`;
+  const v = $("verdict"), dp = $("dmgPreview");
+  if (word.length < 3){ v.className="verdict"; v.textContent = word ? "Keep forging… (3+ letters)" : "Your forge is cold. Feed it letters."; dp.textContent=""; }
+  else if (S.usedWords.has(word)){ v.className="verdict bad"; v.textContent = "♻️ Already forged this run"; dp.textContent=""; }
+  else if (isWord(word)){ v.className="verdict good"; v.textContent = `✓ “${word.toUpperCase()}” is in the Lexicon`; dp.textContent = `⚔️ ${wordDamage(tiles)} damage${tiles.length>=7?" · CRITICAL":""}`; }
+  else { v.className="verdict bad"; v.textContent = `✗ “${word.toUpperCase()}” is not a word… yet`; dp.textContent=""; }
+  $("btnForge").disabled = !(word.length >= 3 && isWord(word) && !S.usedWords.has(word));
+  /* rack */
+  $("rack").innerHTML = S.rack.map(t => tileHTML(t, false)).join("");
+  document.querySelectorAll("#rack .tile").forEach(el =>
+    el.addEventListener("click", () => selectTile(+el.dataset.id)));
+  document.querySelectorAll("#wordSlots .tile").forEach(el =>
+    el.addEventListener("click", () => { S.selected = S.selected.filter(id => id !== +el.dataset.id); render(); }));
+  /* history chips */
+  $("chips").innerHTML = S.history.length
+    ? S.history.map(h => `<span class="chip">${h.word.toUpperCase()}<em>−${h.dmg}</em></span>`).join("")
+    : `<span style="color:var(--muted);font-size:13px">None yet — your legend starts with one word.</span>`;
+}
+function renderTimer(){
+  if (!S || !S.foe) return;
+  const pct = Math.max(0, S.atkLeft / S.foe.every * 100);
+  $("atkBar").style.width = pct + "%";
+  $("atkBarWrap").classList.toggle("danger", S.atkLeft <= 4);
+  $("atkText").textContent = Math.ceil(Math.max(0, S.atkLeft)) + "s";
+}
+function log(html){ $("log").innerHTML = html; }
+function toast(msg){
+  const t = $("toast"); t.textContent = msg; t.classList.add("show");
+  setTimeout(() => t.classList.remove("show"), 2600);
+}
+function hitFX(dmg, crit, frosts){
+  const f = $("floatDmg");
+  f.textContent = (crit ? "CRITICAL " : "") + "−" + dmg + (frosts ? " ❄️" : "");
+  f.classList.remove("show","static"); void f.offsetWidth; f.classList.add("show");
+  const beast = $("beast");
+  beast.classList.remove("hit"); void beast.offsetWidth; beast.classList.add("hit");
+  const stage = $("stage"), colors = ["#ffb347","#ff7a45","#ffd166","#5eead4"];
+  for (let i = 0; i < (crit ? 26 : 15); i++){
+    const p = document.createElement("span"); p.className = "particle";
+    const ang = Math.random()*Math.PI*2, dist = 60 + Math.random()*110;
+    p.style.cssText = `left:50%;top:44%;background:${pick(colors)};
+      --dx:${Math.cos(ang)*dist}px;--dy:${Math.sin(ang)*dist - 40}px`;
+    stage.appendChild(p); setTimeout(() => p.remove(), 850);
+  }
+  blip(crit ? 880 : 620, .12, "triangle", .07);
+  setTimeout(() => blip(crit ? 1320 : 930, .14, "triangle", .06), 70);
+}
+function saveBest(){
+  const best = +(localStorage.getItem("emberlexBest") || 0);
+  if (S.score > best) localStorage.setItem("emberlexBest", S.score);
+}
+
+/* overlay sheet */
+let sheetAction = null;
+function showSheet({crest, title, tag, button, stats, onClick}){
+  $("sheetCrest").textContent = crest;
+  $("sheetTitle").textContent = title;
+  $("sheetTag").innerHTML = tag;
+  $("sheetSteps").style.display = stats ? "none" : "grid";
+  const rs = $("resultStats");
+  rs.style.display = stats ? "flex" : "none";
+  if (stats) rs.innerHTML =
+    `<div><b>${S.score.toLocaleString()}</b><span>SCORE</span></div>
+     <div><b>${S.words}</b><span>WORDS</span></div>
+     <div><b>×${S.bestCombo}</b><span>BEST COMBO</span></div>
+     <div><b>${(S.longest||"—").toUpperCase()}</b><span>LONGEST</span></div>`;
+  $("btnMain").textContent = button;
+  $("sheetFine").textContent = stats ? "Best score is saved on this device." : $("sheetFine").textContent;
+  sheetAction = onClick;
+  $("overlay").classList.remove("hidden");
+}
+function hideOverlay(){ $("overlay").classList.add("hidden"); }
+
+/* ═══════════════ 8 · Input & sound ═══════════════ */
+function selectTile(id){
+  if (!S.started || S.paused || S.over || S.selected.includes(id)) return;
+  S.selected.push(id); blip(440 + S.selected.length*40, .05, "sine", .045); render();
+}
+function useHint(){
+  if (!S.started || S.paused || S.hints <= 0) return;
+  const hint = bestHint();
+  if (!hint){ ensurePlayable(); render(); return; }
+  S.hints--; S.score = Math.max(0, S.score - 15);
+  toast(`💡 Try forging “${hint.toUpperCase()}” (${hint.length} letters)`);
+  log(`💡 The Lexicon whispers: <b>${hint.toUpperCase()}</b>…`);
+  blip(990,.1,"sine",.05); render();
+}
+function togglePause(){
+  if (!S.started || S.over) return;
+  S.paused = !S.paused;
+  $("btnPause").textContent = S.paused ? "▶" : "⏸";
+  if (S.paused) showSheet({crest:"⏸", title:"PAUSED", tag:"The beast waits. Politely. For now.",
+    button:"▶ Resume", stats:false, onClick:() => { hideOverlay(); togglePause(); }});
+}
+$("btnForge").addEventListener("click", forge);
+$("btnClear").addEventListener("click", () => { S.selected = []; render(); });
+$("btnShuffle").addEventListener("click", () => shuffleRack());
+$("btnHint").addEventListener("click", useHint);
+$("btnPause").addEventListener("click", togglePause);
+$("btnSound").addEventListener("click", e => {
+  soundOn = !soundOn; e.currentTarget.textContent = soundOn ? "🔊" : "🔇";
+});
+$("btnMain").addEventListener("click", () => { initAudio(); (sheetAction || startRun)(); });
+document.addEventListener("keydown", e => {
+  if (!$("overlay").classList.contains("hidden")){
+    if (e.key === "Enter"){ initAudio(); (sheetAction || startRun)(); }
+    return;
+  }
+  if (!S || !S.started) return;
+  const k = e.key;
+  if (k === "Enter") forge();
+  else if (k === "Backspace"){ e.preventDefault(); S.selected.pop(); render(); }
+  else if (k === " "){ e.preventDefault(); shuffleRack(); }
+  else if (k === "Tab"){ e.preventDefault(); useHint(); }
+  else if (k === "Escape"){ if (S.selected.length){ S.selected = []; render(); } else togglePause(); }
+  else if (/^[a-zA-Z]$/.test(k)){
+    const t = S.rack.find(t => t.letter === k.toLowerCase() && !S.selected.includes(t.id));
+    if (t) selectTile(t.id);
+    else { $("wordSlots").classList.remove("shake"); void $("wordSlots").offsetWidth; $("wordSlots").classList.add("shake"); }
+  }
+});
+function initAudio(){
+  if (!audio){ try { audio = new (window.AudioContext || window.webkitAudioContext)(); } catch(_){} }
+  if (audio && audio.state === "suspended") audio.resume();
+}
+function blip(freq, dur, type = "sine", vol = .05){
+  if (!soundOn || !audio) return;
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.setValueAtTime(vol, audio.currentTime);
+  g.gain.exponentialRampToValueAtTime(.0001, audio.currentTime + dur);
+  o.connect(g).connect(audio.destination); o.start(); o.stop(audio.currentTime + dur);
+}
+function fanfare(){ [523,659,784,1047].forEach((f,i) => setTimeout(() => blip(f,.22,"triangle",.07), i*110)); }
+document.addEventListener("pointerdown", initAudio, {once:true});
+
+/* ═══════════════ Boot + demo states (screenshots / testing) ═══════════════
+   ?demo=battle | hit | victory stages a representative mid-game scene.     */
+(function boot(){
+  S = freshState(); S.foe = foeFor(1); S.atkLeft = S.foe.every; seedRack(); render();
+  const demo = new URLSearchParams(location.search).get("demo");
+  if (!demo) return;
+  const stageRack = (letters, kinds = {}) => {
+    S.rack = letters.split("").map((l,i) => makeTile(l, kinds[i] || "normal"));
+    S.selected = [];
+  };
+  const selectWord = word => { S.selected = word.split("").map(ch =>
+    S.rack.find(t => t.letter === ch && !S.selected.includes(t.id)).id); };
+  if (demo === "battle"){
+    S.started = true; S.level = 2; S.foe = foeFor(2); S.foe.hp = 58; S.atkLeft = 9;
+    S.score = 2840; S.combo = 3; S.bestCombo = 3; S.youHP = 86; S.shield = 8; S.words = 6;
+    S.history = [{word:"dragon",dmg:34},{word:"flame",dmg:21},{word:"quest",dmg:26}];
+    stageRack("lightser", {0:"ember", 6:"frost"}); selectWord("light"); hideOverlay(); render();
+    log("⚒️ <b>DRAGON</b> struck for <b>34</b>! Combo ×3 — keep the fire alive.");
+  } else if (demo === "hit"){
+    S.started = true; S.level = 5; S.foe = foeFor(5); S.foe.hp = 71; S.atkLeft = 5;
+    S.score = 9640; S.combo = 6; S.bestCombo = 6; S.youHP = 64; S.shield = 16; S.words = 21; S.longest = "lexicon";
+    S.history = [{word:"lexicon",dmg:86},{word:"crystal",dmg:64},{word:"thunder",dmg:58},{word:"wizard",dmg:41}];
+    stageRack("emberqxz", {0:"ember", 4:"frost"}); hideOverlay(); render();
+    const f = $("floatDmg"); f.textContent = "CRITICAL −86"; f.classList.add("static");
+    log("💥 <b>CRITICAL!</b> <b>LEXICON</b> strikes Vael for <b>86</b>! 🛡️ +8 shield.");
+  } else if (demo === "victory"){
+    S.started = true; S.level = 3; S.foe = foeFor(3); S.foe.hp = 0; S.atkLeft = 7;
+    S.score = 5120; S.combo = 4; S.bestCombo = 5; S.youHP = 92; S.shield = 8;
+    S.words = 14; S.longest = "crystal";
+    S.history = [{word:"crystal",dmg:64},{word:"forest",dmg:38},{word:"hammer",dmg:33}];
+    stageRack("golemsab", {2:"ember"}); render();
+    showSheet({crest:"🏆", title:"BEAST FELLED!",
+      tag:"Moss Golem dissolves into alphabet soup.<br>Bonus +300 · healed +25 HP",
+      button:"▶ Face Level 4", stats:true, onClick:() => { hideOverlay(); startLevel(4); }});
+  }
+})();
+</script>
+</body>
+</html>
